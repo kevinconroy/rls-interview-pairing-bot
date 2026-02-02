@@ -25,54 +25,47 @@ npm install -D @types/date-fns
 
 Expected: Dependencies installed
 
-**Step 2: Write test for timezone offset calculation**
+**Step 2: Write test for timezone proximity**
+
+> **Note on DST safety:** We intentionally test *proximity behavior* (relative differences
+> between timezones) rather than raw UTC offsets. Hardcoding expected offsets like `-5` for
+> `America/New_York` will break during daylight saving time when the offset becomes `-4`.
+> The relative difference between two US timezones stays constant year-round (e.g., New York
+> and Chicago are always 1 hour apart, whether in standard or daylight time).
 
 Create `src/utils/__tests__/timezone.test.ts`:
 
 ```typescript
-import { getTimezoneOffsetHours, isWithinTimezoneProximity } from '../timezone';
+import { isWithinTimezoneProximity } from '../timezone';
 
 describe('Timezone Utils', () => {
-  describe('getTimezoneOffsetHours', () => {
-    it('should calculate offset from UTC for EST', () => {
-      const offset = getTimezoneOffsetHours('America/New_York');
-      expect(offset).toBe(-5); // EST is UTC-5
-    });
-
-    it('should calculate offset from UTC for PST', () => {
-      const offset = getTimezoneOffsetHours('America/Los_Angeles');
-      expect(offset).toBe(-8); // PST is UTC-8
-    });
-  });
-
   describe('isWithinTimezoneProximity', () => {
-    it('should return true for timezones within 3 hours', () => {
-      // EST and CST are 1 hour apart
-      const result = isWithinTimezoneProximity(
-        'America/New_York',
-        'America/Chicago',
-        3
-      );
-      expect(result).toBe(true);
+    it('should return true for nearby US timezones', () => {
+      // NY and Chicago are always 1 hour apart (EST/CST or EDT/CDT)
+      expect(isWithinTimezoneProximity('America/New_York', 'America/Chicago', 3)).toBe(true);
     });
 
-    it('should return false for timezones more than 3 hours apart', () => {
-      // EST and PST are 3 hours apart (edge case)
-      const result = isWithinTimezoneProximity(
-        'America/New_York',
-        'America/Los_Angeles',
-        2
-      );
-      expect(result).toBe(false);
+    it('should return true for same timezone', () => {
+      expect(isWithinTimezoneProximity('America/New_York', 'America/New_York', 3)).toBe(true);
     });
 
-    it('should handle same timezone', () => {
-      const result = isWithinTimezoneProximity(
-        'America/New_York',
-        'America/New_York',
-        3
-      );
-      expect(result).toBe(true);
+    it('should return false for very distant timezones', () => {
+      // NY and Tokyo are ~13-14 hours apart
+      expect(isWithinTimezoneProximity('America/New_York', 'Asia/Tokyo', 3)).toBe(false);
+    });
+
+    it('should return true for NY and LA within 3 hours', () => {
+      // NY and LA are always 3 hours apart
+      expect(isWithinTimezoneProximity('America/New_York', 'America/Los_Angeles', 3)).toBe(true);
+    });
+
+    it('should return false for NY and LA within 2 hours', () => {
+      expect(isWithinTimezoneProximity('America/New_York', 'America/Los_Angeles', 2)).toBe(false);
+    });
+
+    it('should handle international timezones', () => {
+      // London and Paris are 0-1 hours apart
+      expect(isWithinTimezoneProximity('Europe/London', 'Europe/Paris', 3)).toBe(true);
     });
   });
 });
@@ -94,12 +87,17 @@ Create `src/utils/timezone.ts`:
 import { getTimezoneOffset } from 'date-fns-tz';
 
 /**
- * Get the UTC offset in hours for a given timezone
+ * Get the UTC offset in hours for a given timezone.
+ *
+ * Uses date-fns-tz getTimezoneOffset which returns the offset in milliseconds
+ * as a positive value for timezones east of UTC (e.g., +9 for Tokyo)
+ * and negative for west (e.g., -5 for New York in EST).
+ * We convert to hours without negating — the sign from date-fns-tz is already correct.
  */
 export function getTimezoneOffsetHours(timezone: string): number {
   const now = new Date();
   const offset = getTimezoneOffset(timezone, now);
-  return -offset / (1000 * 60 * 60); // Convert ms to hours
+  return offset / (1000 * 60 * 60);
 }
 
 /**

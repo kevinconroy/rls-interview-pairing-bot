@@ -19,7 +19,32 @@
 - Create: `.env.example`
 - Create: `README.md`
 
-**Step 1: Initialize package.json**
+**Step 1: Install and start PostgreSQL via Homebrew**
+
+```bash
+brew install postgresql@15
+brew services start postgresql@15
+```
+
+Create the development and test databases:
+
+```bash
+createdb mock_interview_bot
+createdb mock_interview_bot_test
+```
+
+Verify PostgreSQL is running:
+
+```bash
+psql -d mock_interview_bot -c "SELECT 1"
+```
+
+Expected: Returns `1` confirming connection works.
+
+> **Note:** Homebrew Postgres uses your macOS username with no password (peer auth).
+> The connection strings use `postgres://localhost:5432/...` without credentials.
+
+**Step 2: Initialize package.json**
 
 ```bash
 npm init -y
@@ -27,7 +52,7 @@ npm init -y
 
 Expected: Creates `package.json` with default values
 
-**Step 2: Install core dependencies**
+**Step 3: Install core dependencies**
 
 ```bash
 npm install @slack/bolt dotenv pg knex
@@ -36,7 +61,7 @@ npm install -D typescript @types/node @types/pg ts-node nodemon jest @types/jest
 
 Expected: Dependencies installed, `package-lock.json` created
 
-**Step 3: Create TypeScript configuration**
+**Step 4: Create TypeScript configuration**
 
 Create `tsconfig.json`:
 
@@ -60,7 +85,7 @@ Create `tsconfig.json`:
 }
 ```
 
-**Step 4: Create .gitignore**
+**Step 5: Create .gitignore**
 
 Create `.gitignore`:
 
@@ -74,7 +99,7 @@ dist/
 coverage/
 ```
 
-**Step 5: Create environment template**
+**Step 6: Create environment template**
 
 Create `.env.example`:
 
@@ -84,8 +109,9 @@ SLACK_BOT_TOKEN=xoxb-your-bot-token
 SLACK_SIGNING_SECRET=your-signing-secret
 SLACK_APP_TOKEN=xapp-your-app-token
 
-# Database
+# Database (Homebrew Postgres uses your macOS username, no password)
 DATABASE_URL=postgres://localhost:5432/mock_interview_bot
+TEST_DATABASE_URL=postgres://localhost:5432/mock_interview_bot_test
 
 # Admin Configuration
 ADMIN_USER_IDS=U123ABC,U456DEF
@@ -102,7 +128,7 @@ NODE_ENV=development
 PORT=3000
 ```
 
-**Step 6: Update package.json scripts**
+**Step 7: Update package.json scripts**
 
 Edit `package.json` to add scripts:
 
@@ -122,7 +148,7 @@ Edit `package.json` to add scripts:
 }
 ```
 
-**Step 7: Create basic README**
+**Step 8: Create basic README**
 
 Create `README.md`:
 
@@ -131,26 +157,38 @@ Create `README.md`:
 
 Slack bot for pairing RLS community members for mock interviews.
 
+## Prerequisites
+
+- Node.js 20.x
+- PostgreSQL 15 (`brew install postgresql@15`)
+
 ## Setup
 
-1. Install dependencies:
+1. Start PostgreSQL and create databases:
+   ```bash
+   brew services start postgresql@15
+   createdb mock_interview_bot
+   createdb mock_interview_bot_test
+   ```
+
+2. Install dependencies:
    ```bash
    npm install
    ```
 
-2. Copy environment template:
+3. Copy environment template:
    ```bash
    cp .env.example .env
    ```
 
-3. Configure `.env` with your Slack credentials and database URL
+4. Configure `.env` with your Slack credentials (database URL defaults work with Homebrew Postgres)
 
-4. Run database migrations:
+5. Run database migrations:
    ```bash
    npm run migrate:latest
    ```
 
-5. Start development server:
+6. Start development server (Socket Mode):
    ```bash
    npm run dev
    ```
@@ -172,7 +210,7 @@ npm run test:watch
 See `docs/plans/2026-02-01-mock-interview-bot-design.md` for deployment instructions.
 ```
 
-**Step 8: Initialize git repository**
+**Step 9: Initialize git repository**
 
 ```bash
 git init
@@ -206,6 +244,16 @@ const config: { [key: string]: Knex.Config } = {
   development: {
     client: 'pg',
     connection: process.env.DATABASE_URL || 'postgres://localhost:5432/mock_interview_bot',
+    pool: { min: 2, max: 5 },
+    migrations: {
+      directory: './migrations',
+      extension: 'ts',
+    },
+  },
+  test: {
+    client: 'pg',
+    connection: process.env.TEST_DATABASE_URL || 'postgres://localhost:5432/mock_interview_bot_test',
+    pool: { min: 2, max: 5 },
     migrations: {
       directory: './migrations',
       extension: 'ts',
@@ -213,7 +261,16 @@ const config: { [key: string]: Knex.Config } = {
   },
   production: {
     client: 'pg',
-    connection: process.env.DATABASE_URL,
+    connection: {
+      connectionString: process.env.DATABASE_URL,
+      ssl: { rejectUnauthorized: false },
+    },
+    pool: {
+      min: 2,
+      max: 10,
+      acquireTimeoutMillis: 30000,
+      idleTimeoutMillis: 30000,
+    },
     migrations: {
       directory: './migrations',
       extension: 'ts',
@@ -345,6 +402,9 @@ module.exports = {
     '!src/db/migrations/**',
   ],
   setupFilesAfterEnv: ['<rootDir>/src/__tests__/setup.ts'],
+  globals: {
+    'process.env.NODE_ENV': 'test',
+  },
 };
 ```
 
@@ -353,13 +413,18 @@ module.exports = {
 Create `src/__tests__/setup.ts`:
 
 ```typescript
-// Global test setup
-beforeAll(() => {
-  // Setup code before all tests
+import db from '../db/connection';
+
+if (process.env.NODE_ENV === 'production') {
+  throw new Error('Cannot run tests in production environment');
+}
+
+beforeAll(async () => {
+  await db.migrate.latest();
 });
 
-afterAll(() => {
-  // Cleanup code after all tests
+afterAll(async () => {
+  await db.destroy();
 });
 ```
 
@@ -473,39 +538,70 @@ npm test -- env.test.ts
 
 Expected: PASS
 
-**Step 5: Create Slack app initialization**
+**Step 5: Create Slack app initialization with environment-conditional receiver**
 
 Create `src/app.ts`:
 
 ```typescript
-import { App } from '@slack/bolt';
+import { App, ExpressReceiver } from '@slack/bolt';
 import { getEnv } from './config/env';
 
 const env = getEnv();
 
+const receiver = env.nodeEnv === 'production'
+  ? new ExpressReceiver({
+      signingSecret: env.slackSigningSecret,
+      processBeforeResponse: true,
+    })
+  : undefined;
+
 export const app = new App({
   token: env.slackBotToken,
   signingSecret: env.slackSigningSecret,
-  socketMode: env.nodeEnv === 'development',
+  socketMode: env.nodeEnv !== 'production',
   appToken: env.slackAppToken,
+  ...(receiver ? { receiver } : {}),
 });
 
+if (receiver) {
+  receiver.app.get('/health', (_req, res) => {
+    res.status(200).json({ status: 'ok', timestamp: new Date().toISOString() });
+  });
+}
+
+export { receiver };
 export default app;
 ```
 
-**Step 6: Create main entry point**
+**Step 6: Create main entry point with graceful shutdown**
 
 Create `src/index.ts`:
 
 ```typescript
 import app from './app';
 import { getEnv } from './config/env';
+import db from './db/connection';
 
 const env = getEnv();
 
 (async () => {
-  await app.start(env.port);
-  console.log(`⚡️ MockInterviewBot is running on port ${env.port}`);
+  if (env.nodeEnv === 'production') {
+    await app.start(env.port);
+    console.log(`MockInterviewBot running on port ${env.port} (HTTP mode)`);
+  } else {
+    await app.start();
+    console.log('MockInterviewBot running (Socket Mode)');
+  }
+
+  const shutdown = async (signal: string) => {
+    console.log(`${signal} received, shutting down...`);
+    await app.stop();
+    await db.destroy();
+    process.exit(0);
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 })();
 ```
 
@@ -530,29 +626,35 @@ git commit -m "feat: add basic Slack bot setup with environment configuration"
 
 Run all verification steps:
 
-1. **TypeScript compilation:**
+1. **PostgreSQL running:**
+   ```bash
+   brew services list | grep postgresql
+   ```
+   Expected: Shows `started`
+
+2. **TypeScript compilation:**
    ```bash
    npm run lint
    ```
    Expected: No errors
 
-2. **Tests pass:**
+3. **Tests pass:**
    ```bash
    npm test
    ```
    Expected: All tests pass
 
-3. **Database migrations applied:**
+4. **Database migrations applied:**
    ```bash
    npm run migrate:latest
    ```
    Expected: Already up to date
 
-4. **Dev server starts:**
+5. **Dev server starts:**
    ```bash
    npm run dev
    ```
-   Expected: Bot starts successfully
+   Expected: Bot starts successfully in Socket Mode
 
 ## Next Steps
 

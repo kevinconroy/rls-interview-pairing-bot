@@ -196,7 +196,7 @@ Frequency controlled by `SUMMARY_FREQUENCY` env var (daily, weekly, or off).
 
 - **Runtime:** Node.js 20.x + TypeScript
 - **Framework:** Slack Bolt SDK (@slack/bolt)
-- **Database:** Heroku Postgres (production), MySQL (local development)
+- **Database:** Heroku Postgres (production), PostgreSQL via Homebrew (local development)
 - **Scheduling:** Heroku Scheduler addon
 - **Hosting:** Heroku standard dyno
 
@@ -319,33 +319,38 @@ heroku addons:create heroku-postgresql:essential-0
 # Add Scheduler
 heroku addons:create scheduler:standard
 
-# Deploy
+# Deploy (migrations run automatically via release phase)
 git push heroku main
 
-# Run migrations
-heroku run npm run migrate
+# Verify release phase ran
+heroku releases
 
 # Configure Heroku Scheduler jobs:
-# - Daily summary: 9am ET daily → npm run cron:daily-summary
-# - Weekly batch: Thu 12pm ET → npm run cron:weekly-batch
-# - Weekly summary: Thu 12:15pm ET → npm run cron:weekly-summary
+# - Daily summary: 9am ET daily -> npm run cron:daily-summary
+# - Weekly batch: Thu 12pm ET -> npm run cron:weekly-batch
+# - Weekly summary: Thu 12:15pm ET -> npm run cron:weekly-summary
 ```
+
+> **Note:** The Procfile includes a `release` phase that runs `npm run migrate:production` automatically on every deploy. No manual `heroku run` needed for migrations.
 
 ### Local Development
 
 ```bash
+# Install and start PostgreSQL
+brew install postgresql@15
+brew services start postgresql@15
+createdb mock_interview_bot
+createdb mock_interview_bot_test
+
 # Install dependencies
 npm install
 
-# Setup local MySQL
-mysql -u root -e "CREATE DATABASE mock_interview_bot"
-
 # Configure .env
 cp .env.example .env
-# Edit .env with local DATABASE_URL and test Slack credentials
+# Edit .env with your Slack credentials (database URLs default to localhost)
 
 # Run migrations
-npm run migrate
+npm run migrate:latest
 
 # Start dev server (Socket Mode)
 npm run dev
@@ -380,6 +385,8 @@ npm run dev
 - [ ] Admin commands (pool status, manual batch)
 - [ ] Daily/weekly summaries
 - [ ] Multi-type isolation (behavioral vs coding)
+- [ ] Admin test mode (`@MockInterviewBot test-mode on`)
+- [ ] Admin reset week (`@MockInterviewBot reset-week`)
 
 ### Test Data Setup
 

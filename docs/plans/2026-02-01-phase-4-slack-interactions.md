@@ -662,6 +662,10 @@ describe('Message Handler', () => {
 
 Create `src/slack/handlers/messageHandler.ts`:
 
+> **Note:** The `handleAppMention` function below is NOT registered directly on `app.event`.
+> Instead, we create a `mentionDispatcher.ts` (Step 3b) that routes all `app_mention` events.
+> This prevents a conflict in Phase 6 where admin commands also listen to `app_mention`.
+
 ```typescript
 import { AllMiddlewareArgs, SlackEventMiddlewareArgs } from '@slack/bolt';
 import { getEnv } from '../../config/env';
@@ -753,7 +757,34 @@ export async function handleDirectMessage({
 }
 ```
 
-**Step 3: Add button action handler**
+**Step 3b: Create mention dispatcher**
+
+Create `src/slack/handlers/mentionDispatcher.ts`:
+
+```typescript
+import { AllMiddlewareArgs, SlackEventMiddlewareArgs } from '@slack/bolt';
+import { handleAppMention } from './messageHandler';
+
+// Admin commands will be added in Phase 6
+// For now, all mentions go to the default signup handler
+
+export async function dispatchMention(
+  args: SlackEventMiddlewareArgs<'app_mention'> & AllMiddlewareArgs
+) {
+  const text = (args.event as any).text || '';
+
+  // Phase 6 will add admin command dispatching here:
+  // if (text.includes('run-batch')) return handleRunBatch(args);
+  // if (text.includes('pool-status')) return handlePoolStatus(args);
+  // if (text.includes('test-mode')) return handleTestMode(args);
+  // if (text.includes('reset-week')) return handleResetWeek(args);
+
+  // Default: signup flow
+  return handleAppMention(args);
+}
+```
+
+**Step 3c: Add button action handler**
 
 Add to `src/slack/handlers/commandHandler.ts`:
 
@@ -793,25 +824,19 @@ export async function handleOpenSignupModal({
 Modify `src/app.ts`:
 
 ```typescript
-import { App } from '@slack/bolt';
-import { getEnv } from './config/env';
 import { handleSignupCommand, handleOpenSignupModal } from './slack/handlers/commandHandler';
-import { handleAppMention, handleDirectMessage } from './slack/handlers/messageHandler';
+import { handleDirectMessage } from './slack/handlers/messageHandler';
+import { dispatchMention } from './slack/handlers/mentionDispatcher';
 
-const env = getEnv();
-
-export const app = new App({
-  token: env.slackBotToken,
-  signingSecret: env.slackSigningSecret,
-  socketMode: env.nodeEnv === 'development',
-  appToken: env.slackAppToken,
-});
+// NOTE: app and receiver are already created in Phase 1 (src/app.ts)
+// Add these handler registrations to the existing file:
 
 // Slash command
 app.command('/mock-interview', handleSignupCommand);
 
-// App mentions
-app.event('app_mention', handleAppMention);
+// App mentions - single dispatcher handles all mention types
+// Phase 6 will add admin command routing to the dispatcher
+app.event('app_mention', dispatchMention);
 
 // Direct messages
 app.message(async (args) => {
@@ -823,8 +848,6 @@ app.message(async (args) => {
 
 // Button to open modal
 app.action('open_signup_modal', handleOpenSignupModal);
-
-export default app;
 ```
 
 **Step 5: Commit message handlers**

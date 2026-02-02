@@ -366,11 +366,24 @@ export async function handleSignupModalSubmission({
   const interviewType = view.private_metadata;
   const values = parseSignupModalValues(view);
 
+  // Check for existing active signup for this user + type
+  const existing = await signupRepo.findCurrent(userId, interviewType);
+
+  if (existing) {
+    // Archive existing signup (change signup_id from "CURRENT" to timestamp)
+    await db('signups')
+      .where({ id: existing.id })
+      .update({
+        signup_id: new Date().toISOString(),
+        status: 'expired',
+      });
+  }
+
   // Calculate expiration date
   const expiresAt = new Date();
   expiresAt.setDate(expiresAt.getDate() + values.activeForWeeks * 7);
 
-  // Create signup
+  // Create signup (replaces any previous one)
   const signup = await signupRepo.create({
     userId,
     interviewType,

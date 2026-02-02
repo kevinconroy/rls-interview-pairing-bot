@@ -2,11 +2,20 @@
 
 > **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
-**Goal:** Prepare the application for Heroku deployment and update documentation
+**Goal:** Prepare the application for Heroku deployment with automatic migrations, and update documentation
 
-**Architecture:** Heroku-ready configuration, Procfile, environment setup
+**Architecture:** Heroku-ready configuration with release phase for auto-migrations, ExpressReceiver for HTTP mode, Homebrew PostgreSQL for local dev
 
 **Tech Stack:** Heroku, PostgreSQL, Heroku Scheduler
+
+> **Expert Review Fixes Applied:**
+> - **Fix 4:** Heroku release phase for automatic migrations (no manual `heroku run` needed)
+> - **Fix 5:** Production migration path using compiled JS (`dist/db/knexfile.js`)
+> - **README:** Removed MySQL references (PostgreSQL only, matching production)
+> - **Deploy script:** Removed manual migration step (release phase handles it)
+> - **Setup script:** Updated next-steps to reflect automatic migrations
+> - **CLAUDE.md:** Added Homebrew Postgres setup, admin test mode, reset-week commands
+> - **app.json:** Added `formation` for release phase visibility
 
 ---
 
@@ -14,28 +23,36 @@
 
 **Files:**
 - Create: `Procfile`
-- Create: `.buildpacks`
 - Create: `app.json`
 - Modify: `package.json`
 
-**Step 1: Create Procfile**
+**Step 1: Create Procfile with release phase**
+
+> **Fix 4 (Expert Review):** The `release` phase runs automatically on every deploy, before the new web dyno starts. This ensures migrations always run without anyone having to remember `heroku run npm run migrate:latest`.
 
 Create `Procfile`:
 
 ```
 web: npm start
+release: npm run migrate:production
 ```
 
-**Step 2: Update build script**
+**Step 2: Update build scripts**
 
-Edit `package.json` to ensure production build:
+> **Fix 5 (Expert Review):** In production, TypeScript is compiled to `dist/`. The knexfile and migrations must be referenced as compiled JS, not `.ts` files. The `migrate:production` script points to `dist/db/knexfile.js` with `--migrations-directory dist/db/migrations`.
+
+Edit `package.json` to ensure production build and correct migration paths:
 
 ```json
 {
   "scripts": {
     "build": "tsc",
     "start": "node dist/index.js",
-    "heroku-postbuild": "npm run build"
+    "heroku-postbuild": "npm run build",
+    "migrate:latest": "knex migrate:latest --knexfile src/db/knexfile.ts",
+    "migrate:rollback": "knex migrate:rollback --knexfile src/db/knexfile.ts",
+    "migrate:make": "knex migrate:make --knexfile src/db/knexfile.ts",
+    "migrate:production": "knex migrate:latest --knexfile dist/db/knexfile.js --migrations-directory dist/db/migrations"
   },
   "engines": {
     "node": "20.x",
@@ -44,7 +61,33 @@ Edit `package.json` to ensure production build:
 }
 ```
 
-**Step 3: Create app.json for Heroku**
+**Important:** The `migrate:production` script is what the Procfile `release` phase calls. It uses the compiled JS knexfile and compiled migrations from `dist/`. The `heroku-postbuild` step runs `tsc` first, so `dist/` exists before the release phase runs.
+
+**Step 3: Verify tsconfig includes migrations**
+
+Ensure `tsconfig.json` does NOT exclude migrations from compilation:
+
+```json
+{
+  "compilerOptions": {
+    "outDir": "./dist",
+    "rootDir": "./src"
+  },
+  "include": ["src/**/*"],
+  "exclude": ["node_modules", "dist", "**/*.test.ts"]
+}
+```
+
+The migrations live in `src/db/migrations/` and will compile to `dist/db/migrations/`. Verify this with:
+
+```bash
+npm run build
+ls dist/db/migrations/
+```
+
+Expected: `.js` files for each migration.
+
+**Step 4: Create app.json for Heroku**
 
 Create `app.json`:
 
@@ -54,6 +97,12 @@ Create `app.json`:
   "description": "Slack bot for pairing RLS community members for mock interviews",
   "repository": "https://github.com/your-org/mock-interview-bot",
   "keywords": ["slack", "bot", "interviews"],
+  "formation": {
+    "web": {
+      "quantity": 1,
+      "size": "basic"
+    }
+  },
   "env": {
     "SLACK_BOT_TOKEN": {
       "description": "Slack Bot User OAuth Token (xoxb-...)",
@@ -64,7 +113,7 @@ Create `app.json`:
       "required": true
     },
     "SLACK_APP_TOKEN": {
-      "description": "Slack App-Level Token for Socket Mode (xapp-...)",
+      "description": "Slack App-Level Token for Socket Mode (xapp-...) - not needed in production",
       "required": false
     },
     "ADMIN_USER_IDS": {
@@ -103,46 +152,37 @@ Create `app.json`:
 }
 ```
 
-**Step 4: Update database connection for production**
+**Step 5: Verify knexfile production config matches Phase 1**
 
-Modify `src/db/knexfile.ts` to handle Heroku DATABASE_URL:
+The knexfile was already updated in Phase 1 with connection pooling, SSL, and the `test` environment (Fix 2). Verify the production config includes:
 
 ```typescript
-import type { Knex } from 'knex';
-import * as dotenv from 'dotenv';
-
-dotenv.config();
-
-const config: { [key: string]: Knex.Config } = {
-  development: {
-    client: 'pg',
-    connection: process.env.DATABASE_URL || 'postgres://localhost:5432/mock_interview_bot',
-    migrations: {
-      directory: './migrations',
-      extension: 'ts',
-    },
+production: {
+  client: 'pg',
+  connection: {
+    connectionString: process.env.DATABASE_URL,
+    ssl: { rejectUnauthorized: false },
   },
-  production: {
-    client: 'pg',
-    connection: {
-      connectionString: process.env.DATABASE_URL,
-      ssl: { rejectUnauthorized: false }, // Required for Heroku Postgres
-    },
-    migrations: {
-      directory: './migrations',
-      extension: 'ts',
-    },
+  pool: {
+    min: 2,
+    max: 10,
+    acquireTimeoutMillis: 30000,
+    idleTimeoutMillis: 30000,
   },
-};
-
-export default config;
+  migrations: {
+    directory: './migrations',
+    extension: 'ts',
+  },
+},
 ```
 
-**Step 5: Commit Heroku config**
+> **Note:** The `extension: 'ts'` in the knexfile config is for the _source_ migrations. In production, the `migrate:production` script overrides this with `--migrations-directory dist/db/migrations`, which contains compiled `.js` files. Knex will find and run the `.js` files in that directory.
+
+**Step 6: Commit Heroku config**
 
 ```bash
-git add Procfile app.json package.json src/db/knexfile.ts
-git commit -m "feat: add Heroku deployment configuration"
+git add Procfile app.json package.json tsconfig.json
+git commit -m "feat: add Heroku deployment configuration with release phase"
 ```
 
 ---
@@ -204,15 +244,16 @@ heroku config:set \
   SUMMARY_FREQUENCY=daily
 
 echo ""
-echo "✅ Heroku app configured!"
+echo "Heroku app configured!"
 echo ""
 echo "Next steps:"
 echo "1. Deploy: git push heroku main"
-echo "2. Run migrations: heroku run npm run migrate:latest"
+echo "   (Migrations run automatically via release phase - no manual step needed)"
+echo "2. Verify: heroku logs --tail (look for 'Running release command')"
 echo "3. Configure Heroku Scheduler jobs:"
-echo "   - Daily summary: 9am ET → npm run cron:daily-summary"
-echo "   - Weekly batch: Thu 12pm ET → npm run cron:weekly-batch"
-echo "   - Weekly summary: Thu 12:15pm ET → npm run cron:weekly-summary"
+echo "   - Daily summary: 9am ET -> npm run cron:daily-summary"
+echo "   - Weekly batch: Thu 12pm ET -> npm run cron:weekly-batch"
+echo "   - Weekly summary: Thu 12:15pm ET -> npm run cron:weekly-summary"
 echo "4. Open scheduler dashboard: heroku addons:open scheduler"
 ```
 
@@ -223,6 +264,8 @@ chmod +x scripts/setup-heroku.sh
 ```
 
 **Step 3: Create deploy script**
+
+> **Fix 4 Applied:** The deploy script no longer runs `heroku run npm run migrate:latest` manually. The Procfile `release` phase handles migrations automatically on every deploy. The script just verifies the deploy succeeded.
 
 Create `scripts/deploy.sh`:
 
@@ -248,22 +291,29 @@ fi
 echo "Running tests..."
 npm test
 
-# Build
+# Build locally to catch compile errors before deploying
 echo "Building..."
 npm run build
 
+# Verify migrations compile to dist/
+if [ ! -d "dist/db/migrations" ]; then
+    echo "Error: dist/db/migrations/ not found. Check tsconfig.json includes src/db/migrations."
+    exit 1
+fi
+
 # Deploy
-echo "Deploying to Heroku..."
+echo "Pushing to Heroku..."
 git push heroku main
 
-# Run migrations
-echo "Running migrations..."
-heroku run npm run migrate:latest
-
+# Release phase runs automatically (Procfile: release: npm run migrate:production)
+# Wait a moment and check release logs
 echo ""
-echo "✅ Deployment complete!"
+echo "Deploy pushed. Migrations run automatically via release phase."
 echo ""
+echo "Verify with: heroku releases"
 echo "Check logs: heroku logs --tail"
+echo ""
+echo "If release phase failed, check: heroku releases:output"
 ```
 
 **Step 4: Make deploy script executable**
@@ -289,6 +339,8 @@ git commit -m "feat: add deployment and setup scripts"
 
 **Step 1: Update README with deployment instructions**
 
+> **Expert Review Fix:** Removed MySQL references. This project uses PostgreSQL everywhere (local via Homebrew, production on Heroku). MySQL is not supported because the migrations use PostgreSQL-specific features (`gen_random_uuid()`, partial indexes).
+
 Modify `README.md`:
 
 ```markdown
@@ -299,10 +351,11 @@ Slack bot for pairing RLS community members for mock interviews.
 ## Features
 
 - **Multi-type support**: Behavioral, Coding, System Design interviews
-- **Instant matching**: Pairs users immediately when timezones align (±3 hours)
+- **Instant matching**: Pairs users immediately when timezones align (within 3 hours)
 - **Weekly batching**: Falls back to weekly matching every Thursday at noon ET
 - **Over-limit pairing**: Allows users to opt into 1 extra pairing
 - **Admin controls**: Manual batch triggering, pool status, summary frequency
+- **Admin test mode**: Run test matches and reset with `@MockInterviewBot test-mode` and `reset-week`
 - **DM-based**: All interactions via DM to minimize channel spam
 
 ## Local Development Setup
@@ -310,7 +363,7 @@ Slack bot for pairing RLS community members for mock interviews.
 ### Prerequisites
 
 - Node.js 20.x
-- PostgreSQL (or MySQL for local dev)
+- PostgreSQL 15 (`brew install postgresql@15` on macOS)
 - Slack workspace with bot configured
 
 ### Installation
@@ -326,19 +379,17 @@ Slack bot for pairing RLS community members for mock interviews.
    npm install
    ```
 
-3. Set up database:
+3. Start PostgreSQL and create databases:
    ```bash
-   # PostgreSQL
+   brew services start postgresql@15
    createdb mock_interview_bot
-
-   # MySQL
-   mysql -u root -e "CREATE DATABASE mock_interview_bot"
+   createdb mock_interview_bot_test
    ```
 
 4. Configure environment:
    ```bash
    cp .env.example .env
-   # Edit .env with your Slack credentials and database URL
+   # Edit .env with your Slack credentials
    ```
 
 5. Run migrations:
@@ -358,9 +409,26 @@ Run tests:
 npm test
 ```
 
+Run smoke test (full flow without Slack):
+```bash
+npm test -- smoke.test.ts
+```
+
 Watch mode:
 ```bash
 npm run test:watch
+```
+
+### Admin Test Mode (Local)
+
+Reset all pairings from this week:
+```bash
+npm run admin:reset-week
+```
+
+Reset pairings since a specific date:
+```bash
+npm run admin:reset-week 2026-01-28
 ```
 
 ## Deployment
@@ -377,15 +445,17 @@ npm run test:watch
    ./scripts/deploy.sh
    ```
 
+   Migrations run automatically via Heroku's release phase - no manual step needed.
+
 3. Configure Heroku Scheduler jobs:
    ```bash
    heroku addons:open scheduler
    ```
 
    Add these jobs:
-   - **Daily summary**: Every day at 9:00 AM (ET) → `npm run cron:daily-summary`
-   - **Weekly batch**: Every Thursday at 12:00 PM (ET) → `npm run cron:weekly-batch`
-   - **Weekly summary**: Every Thursday at 12:15 PM (ET) → `npm run cron:weekly-summary`
+   - **Daily summary**: Every day at 9:00 AM (ET) -> `npm run cron:daily-summary`
+   - **Weekly batch**: Every Thursday at 12:00 PM (ET) -> `npm run cron:weekly-batch`
+   - **Weekly summary**: Every Thursday at 12:15 PM (ET) -> `npm run cron:weekly-summary`
 
 ### Manual Deployment
 
@@ -402,12 +472,14 @@ heroku config:set SLACK_BOT_TOKEN=xoxb-...
 heroku config:set SLACK_SIGNING_SECRET=...
 heroku config:set ADMIN_USER_IDS=U123,U456
 heroku config:set CHANNEL_CONFIG='{"C123":"behavioral","C456":"coding"}'
+heroku config:set NODE_ENV=production
 
-# Deploy
+# Deploy (migrations run automatically via release phase)
 git push heroku main
 
-# Run migrations
-heroku run npm run migrate:latest
+# Verify release phase ran
+heroku releases
+heroku logs --tail
 ```
 
 ## Slack App Configuration
@@ -432,9 +504,10 @@ Bot Token Scopes:
 
 - `/mock-interview` - Opens signup modal
 
-### Socket Mode
+### Socket Mode vs HTTP
 
-For local development, enable Socket Mode and generate an App-Level Token.
+- **Local development:** Enable Socket Mode. Generate an App-Level Token (xapp-...). Set `SLACK_APP_TOKEN` in `.env`.
+- **Production (Heroku):** Uses ExpressReceiver (HTTP mode). Configure Request URL to `https://your-app.herokuapp.com/slack/events`.
 
 ## Usage
 
@@ -467,6 +540,17 @@ For local development, enable Socket Mode and generate an App-Level Token.
 @MockInterviewBot summary-frequency [daily|weekly|off]
 ```
 
+**Test mode (show instructions):**
+```
+@MockInterviewBot test-mode on
+```
+
+**Reset pairings for the week:**
+```
+@MockInterviewBot reset-week
+@MockInterviewBot reset-week 2026-01-28
+```
+
 ## Architecture
 
 See `docs/plans/2026-02-01-mock-interview-bot-design.md` for detailed architecture and design decisions.
@@ -475,8 +559,8 @@ See `docs/plans/2026-02-01-mock-interview-bot-design.md` for detailed architectu
 
 - **Repositories**: Data access layer for signups and pairings
 - **Services**: Business logic (matching algorithm, timezone utils)
-- **Handlers**: Slack event and command handlers
-- **Jobs**: Scheduled tasks (batch matching, summaries)
+- **Handlers**: Slack event and command handlers (single mention dispatcher)
+- **Jobs**: Scheduled tasks (batch matching, summaries, reset)
 
 ## License
 
@@ -501,34 +585,44 @@ MockInterviewBot is a Slack bot that pairs RLS community members for mock interv
 ### Building and Running
 
 ```bash
-npm run dev              # Start development server (Socket Mode)
-npm run build            # Compile TypeScript
-npm start                # Run production build
-npm run lint             # Type-check without compiling
+brew services start postgresql@15  # Start local PostgreSQL (if not running)
+npm run dev                        # Start development server (Socket Mode)
+npm run build                      # Compile TypeScript
+npm start                          # Run production build
+npm run lint                       # Type-check without compiling
 ```
 
 ### Database
 
 ```bash
-npm run migrate:latest   # Run all pending migrations
-npm run migrate:rollback # Rollback last migration
-npm run migrate:make     # Create new migration
+npm run migrate:latest        # Run all pending migrations (dev/test)
+npm run migrate:rollback      # Rollback last migration
+npm run migrate:make          # Create new migration
+npm run migrate:production    # Run migrations using compiled JS (Heroku release phase)
 ```
 
 ### Testing
 
 ```bash
-npm test                 # Run all tests
-npm test -- <file>       # Run specific test file
-npm run test:watch       # Watch mode
+npm test                      # Run all tests (uses test database)
+npm test -- <file>            # Run specific test file
+npm test -- smoke.test.ts     # Full flow smoke test (no Slack needed)
+npm run test:watch            # Watch mode
 ```
 
 ### Cron Jobs
 
 ```bash
-npm run cron:daily-summary   # Run daily admin summary
-npm run cron:weekly-batch    # Run weekly batch matching
-npm run cron:weekly-summary  # Run weekly admin summary
+npm run cron:daily-summary    # Run daily admin summary
+npm run cron:weekly-batch     # Run weekly batch matching
+npm run cron:weekly-summary   # Run weekly admin summary
+```
+
+### Admin Commands (CLI)
+
+```bash
+npm run admin:reset-week              # Reset pairings from this week
+npm run admin:reset-week 2026-01-28   # Reset pairings since specific date
 ```
 
 ## Architecture
@@ -545,23 +639,28 @@ Repositories use Knex query builder and return typed domain objects.
 
 `MatchingService` implements two matching strategies:
 
-1. **Instant matching**: On signup, searches active signups for same interview type within ±3 hour timezone proximity. First match wins.
+1. **Instant matching**: On signup, searches active signups for same interview type within 3-hour timezone proximity. First match wins.
 
 2. **Batch matching**: Runs weekly (Thursday noon ET). Sorts active signups by created_at (FIFO) and greedily pairs first with second, third with fourth, etc. Ignores timezone.
 
 ### Slack Interactions
 
-- **Slash commands**: `/mock-interview` → opens modal
-- **Mentions**: `@MockInterviewBot` → sends button to open modal
-- **DMs**: Any message → sends interview type selection buttons
+- **Slash commands**: `/mock-interview` -> opens modal
+- **Mentions**: `@MockInterviewBot` -> dispatched via `mentionDispatcher.ts`
+- **DMs**: Any message -> sends interview type selection buttons
 - **Modals**: Block Kit forms for signup with validation
 - **Actions**: Button clicks for edit/cancel/confirm operations
+
+### Mention Dispatcher
+
+All `app_mention` events go through a single `dispatchMention()` handler in `src/slack/handlers/mentionDispatcher.ts`. This routes to the appropriate handler based on the mention text (admin commands, user signup, etc.). Never register a second `app.event('app_mention')` handler - add new routes to the dispatcher instead.
 
 ### Message Flow
 
 1. User triggers signup (slash command, mention, or DM)
 2. Bot opens modal with auto-detected timezone
 3. On submit:
+   - Check for existing active signup (archive if found)
    - Create signup in database
    - Check for instant match
    - If match: create group DM, send intro, decrement both
@@ -569,7 +668,7 @@ Repositories use Knex query builder and return typed domain objects.
 4. Weekly batch (if no instant match):
    - Query all active signups by type
    - Create pairings FIFO
-   - Send group DM intros
+   - Send group DM intros (continue on failure for individual pairs)
    - Notify unpaired users
 
 ### Database Schema
@@ -588,6 +687,8 @@ Repositories use Knex query builder and return typed domain objects.
 ### Configuration
 
 Environment variables (see `.env.example`):
+- `DATABASE_URL`: PostgreSQL connection string (dev)
+- `TEST_DATABASE_URL`: Separate PostgreSQL database for tests
 - `CHANNEL_CONFIG`: JSON mapping channel IDs to interview types
 - `ADMIN_USER_IDS`: Comma-separated Slack user IDs for admin commands
 - `SUMMARY_FREQUENCY`: daily, weekly, or off
@@ -600,8 +701,11 @@ Channel config example:
 ## Testing Philosophy
 
 - Unit tests for pure functions (matching logic, timezone utils)
-- Integration tests for repositories (use real database, cleanup in beforeEach)
+- Integration tests for repositories (use separate test database via `TEST_DATABASE_URL`)
 - Mock Slack client for handler tests
+- Dependency injection for batch jobs (testable without real Slack client)
+- DST-safe timezone tests (test proximity behavior, not raw UTC offsets)
+- Smoke test covering full signup-to-matching flow without Slack
 - Test-driven development: write failing test, implement, verify pass, commit
 
 ## Common Tasks
@@ -616,6 +720,10 @@ Channel config example:
 Edit `src/services/MatchingService.ts`:
 - `findInstantMatch()` for instant logic
 - `createBatchPairings()` for batch logic
+
+### Adding new mention commands
+
+Add a new route in `src/slack/handlers/mentionDispatcher.ts`. Do NOT register a second `app.event('app_mention')`.
 
 ### Adding new DM commands
 
@@ -641,14 +749,17 @@ heroku logs --tail --source scheduler
 See `README.md` for full deployment instructions. Key points:
 
 - Heroku requires `NODE_ENV=production` and `DATABASE_URL` (auto-set by addon)
-- Run migrations after deploy: `heroku run npm run migrate:latest`
+- Migrations run automatically via Heroku release phase (`Procfile`)
+- The release phase uses `migrate:production` which points to compiled JS in `dist/`
 - Configure Scheduler addon for cron jobs (not in code)
-- Socket Mode only for local dev; production uses webhook mode
+- Socket Mode only for local dev; production uses ExpressReceiver (HTTP mode)
+- Connection pooling is configured (max 10 for Heroku essential-0's 20-connection limit)
 
 ## Design Documents
 
 Full design and implementation plans in `docs/plans/`:
 - `2026-02-01-mock-interview-bot-design.md` - Overall architecture
+- `2026-02-01-expert-review-and-fixes.md` - Expert review with architecture fixes
 - `2026-02-01-phase-*.md` - Step-by-step implementation plans
 ```
 
@@ -663,32 +774,66 @@ git commit -m "docs: update README and CLAUDE.md with deployment instructions"
 
 ## Verification
 
-1. **TypeScript compiles:**
+1. **TypeScript compiles and migrations are in dist/:**
    ```bash
    npm run build
+   ls dist/db/migrations/
    ```
+   Expected: `.js` files for each migration.
 
 2. **All tests pass:**
    ```bash
    npm test
    ```
 
-3. **Deployment scripts work:**
+3. **Smoke test passes:**
    ```bash
-   # Test setup script (don't run to completion)
-   ./scripts/setup-heroku.sh
+   npm test -- smoke.test.ts
    ```
+
+4. **Reset script works:**
+   ```bash
+   npm run admin:reset-week 2026-01-01
+   ```
+
+5. **Production migration command works locally (dry run):**
+   ```bash
+   npm run build
+   DATABASE_URL=postgres://localhost:5432/mock_interview_bot NODE_ENV=production npm run migrate:production
+   ```
+
+6. **Deployment scripts are executable:**
+   ```bash
+   ls -la scripts/deploy.sh scripts/setup-heroku.sh
+   ```
+
+## Pre-Deploy Checklist
+
+Before the first Heroku deploy:
+
+- [ ] All tests pass locally (`npm test`)
+- [ ] Smoke test passes (`npm test -- smoke.test.ts`)
+- [ ] TypeScript compiles cleanly (`npm run build`)
+- [ ] Migrations compile to `dist/db/migrations/`
+- [ ] `migrate:production` works against local PostgreSQL
+- [ ] Dev server starts in Socket Mode (`npm run dev`, then Ctrl+C)
+- [ ] Admin reset works locally (`npm run admin:reset-week 2026-01-01`)
+- [ ] Heroku app is created with PostgreSQL and Scheduler addons
+- [ ] All environment variables are set on Heroku
+- [ ] Slack app Request URL is configured for production
 
 ## Final Steps
 
-1. Initialize git repository (if not already done)
-2. Create GitHub repository
-3. Push to GitHub
-4. Run Heroku setup script
-5. Deploy to Heroku
-6. Configure Scheduler jobs
-7. Test in production Slack workspace
+1. Create GitHub repository and push code
+2. Run `./scripts/setup-heroku.sh`
+3. Deploy: `git push heroku main`
+4. Verify release phase ran: `heroku releases`
+5. Check logs: `heroku logs --tail`
+6. Configure Scheduler jobs: `heroku addons:open scheduler`
+7. Set Slack app Request URL to `https://your-app.herokuapp.com/slack/events`
+8. Test admin commands in production Slack workspace
+9. Run `@MockInterviewBot test-mode on` to verify, then `@MockInterviewBot reset-week` to clean up
 
 ---
 
-**Implementation Complete!** All 7 phases provide step-by-step instructions for building the MockInterviewBot from scratch to production deployment.
+**Phase 7 complete.** The application is ready for Heroku deployment with automatic migrations, proper production configuration, and comprehensive documentation.
