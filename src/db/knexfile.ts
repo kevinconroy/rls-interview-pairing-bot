@@ -9,7 +9,7 @@ const config: { [key: string]: Knex.Config } = {
     connection: process.env.DATABASE_URL || 'postgres://localhost:5432/mock_interview_bot',
     pool: { min: 2, max: 5 },
     migrations: {
-      directory: './migrations',
+      directory: __dirname + '/migrations',
       extension: 'ts',
     },
   },
@@ -18,7 +18,7 @@ const config: { [key: string]: Knex.Config } = {
     connection: process.env.TEST_DATABASE_URL || 'postgres://localhost:5432/mock_interview_bot_test',
     pool: { min: 2, max: 5 },
     migrations: {
-      directory: './migrations',
+      directory: __dirname + '/migrations',
       extension: 'ts',
     },
   },
@@ -35,7 +35,7 @@ const config: { [key: string]: Knex.Config } = {
       idleTimeoutMillis: 30000,
     },
     migrations: {
-      directory: './migrations',
+      directory: __dirname + '/migrations',
       extension: 'ts',
     },
   },
